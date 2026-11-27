@@ -293,12 +293,13 @@ jobs:
         - name: Expose GitHub Runtime
           uses: crazy-max/ghaction-github-runtime@v3
 
-        - name: Push Nugets
-          run: dotnet run --project build/Build.csproj -- --target=Deploy
+        # The fork publishes only through the GitHub Release below: RepackForDeploy is the Deploy
+        # target without its pushes to GitHub Packages, nuget.org and the VS Marketplace.
+        - name: Repack Nugets
+          run: dotnet run --project build/Build.csproj -- --target=RepackForDeploy
           env:
-            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-            NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
-            MARKETPLACE_PAT: ${{ secrets.MARKETPLACE_PAT }}
+            ACTIONS_RUNTIME_TOKEN: ${{ env.ACTIONS_RUNTIME_TOKEN }}
+            ACTIONS_RUNTIME_URL: "${{ env.ACTIONS_RUNTIME_URL }}"
 
         - name: Make a Release
           if: github.ref_type == 'tag'
@@ -308,7 +309,8 @@ jobs:
             tag: ${{ github.ref_name }}
             allowUpdates: true
             removeArtifacts: true
-            artifacts: "nugets/*.nupkg;vsix/MonoGame.Templates.VSExtension.vsix"
+            artifacts: "Artifacts/NuGet/*.nupkg"
+            artifactErrorsFailBuild: true
             token: ${{ secrets.GITHUB_TOKEN }}
 
   choose-runner:

@@ -256,11 +256,8 @@ public class BuildContext : FrostingContext
         {
             var workflow = context.BuildSystem().GitHubActions.Environment.Workflow;
 
-            if (workflow.Repository != "MonoGame/MonoGame")
-            {
-                return $"{VersionBase}.{workflow.RunNumber}-{workflow.RepositoryOwner}";
-            }
-            else if (workflow.RefType == GitHubActionsRefType.Tag)
+            // A tag names the release version on any repository, so forks can publish their own releases.
+            if (workflow.RefType == GitHubActionsRefType.Tag)
             {
                 var baseVersion = workflow.RefName.Split('/')[^1];
                 if (!VersionRegex.IsMatch(baseVersion))
@@ -268,6 +265,10 @@ public class BuildContext : FrostingContext
 
                 VersionBase = baseVersion[1..];
                 return VersionBase;
+            }
+            else if (workflow.Repository != "MonoGame/MonoGame")
+            {
+                return $"{VersionBase}.{workflow.RunNumber}-{workflow.RepositoryOwner}";
             }
             else if (workflow.RefType == GitHubActionsRefType.Branch && workflow.RefName != "refs/heads/master")
             {
