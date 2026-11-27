@@ -90,7 +90,7 @@ namespace Microsoft.Xna.Framework.Graphics
             MultiSampleCount = graphicsDevice.GetClampedMultisampleCount(Format, preferredMultiSampleCount);
             RenderTargetUsage = usage;
 
-            PlatformConstruct(graphicsDevice, mipMap, preferredDepthFormat, preferredMultiSampleCount, usage);
+            PlatformConstruct(graphicsDevice, mipMap, preferredDepthFormat, MultiSampleCount, usage);
         }
 
         /// <summary />

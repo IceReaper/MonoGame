@@ -516,6 +516,20 @@ static void MGVK_CleanupPendingTransfers(MGG_GraphicsDevice* device);
 static void MGVK_WaitPendingTransfers(MGG_GraphicsDevice* device, MGG_Texture* texture);
 
 
+// Highest supported count not above the request; 1 if nothing matches.
+static mgint MGVK_ClampSampleCount(MGG_GraphicsDevice* device, mgint requested, bool hasDepth)
+{
+	const auto& limits = device->deviceProperties.limits;
+	VkSampleCountFlags supported = limits.framebufferColorSampleCounts;
+	if (hasDepth)
+		supported &= limits.framebufferDepthSampleCounts;
+
+	for (mgint count = 64; count > 1; count >>= 1)
+		if (count <= requested && (supported & count) != 0)
+			return count;
+	return 1;
+}
+
 static VkSampleCountFlagBits ToVkSampleCount(mgint multiSampleCount)
 {
     switch (multiSampleCount)
@@ -3175,11 +3189,13 @@ static void MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter curre
 
             if (isMsaa)
             {
-				desc.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-				desc.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+				// The pass is restarted whenever targets are rebound or a copy interrupts it, so
+				// the samples must survive until the target's last use in the frame.
+				desc.loadOp = firstUse ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
+				desc.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 				desc.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-				desc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
-                desc.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+				desc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                desc.initialLayout = firstUse ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 				desc.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             }
             else
@@ -5209,6 +5225,9 @@ MGG_Texture* MGG_RenderTarget_Create(
 	texture->type = type;
 	texture->format = format;
 	texture->id = ++device->currentTextureId;
+
+	if (multiSampleCount > 1)
+		multiSampleCount = MGVK_ClampSampleCount(device, multiSampleCount, depthFormat != MGDepthFormat::None);
 
 	texture->depthFormat = depthFormat;
 	texture->multiSampleCount = multiSampleCount;
