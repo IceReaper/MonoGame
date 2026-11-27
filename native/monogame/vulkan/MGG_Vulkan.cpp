@@ -609,22 +609,34 @@ static VkFormat ToVkFormat(MGSurfaceFormat format)
 	}
 }
 
-static VkFormat ToVkFormat(MGDepthFormat format)
+// D24 formats are optional in Vulkan: AMD drivers and Apple GPUs (MoltenVK) do not offer them.
+// The requested precision is therefore a minimum and the first supported candidate wins. The spec
+// guarantees one format of each candidate list as a depth attachment, and D16_UNORM always.
+static VkFormat ToVkFormat(VkPhysicalDevice physicalDevice, MGDepthFormat format)
 {
+	static const VkFormat depth16[] = { VK_FORMAT_D16_UNORM };
+	static const VkFormat depth24[] = { VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_D32_SFLOAT };
+	static const VkFormat depth24Stencil8[] = { VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT };
+
+	const VkFormat* candidates;
+	size_t count;
 	switch (format)
 	{
-	case MGDepthFormat::Depth16:
-		return VkFormat::VK_FORMAT_D16_UNORM;
-	case MGDepthFormat::Depth24:
-	case MGDepthFormat::Depth24Stencil8:
-#if defined(__APPLE__)
-		return VkFormat::VK_FORMAT_D32_SFLOAT_S8_UINT;
-#else
-		return VkFormat::VK_FORMAT_D24_UNORM_S8_UINT;
-#endif
-	default:
-		return VkFormat::VK_FORMAT_UNDEFINED;
+	case MGDepthFormat::Depth16: candidates = depth16; count = std::size(depth16); break;
+	case MGDepthFormat::Depth24: candidates = depth24; count = std::size(depth24); break;
+	case MGDepthFormat::Depth24Stencil8: candidates = depth24Stencil8; count = std::size(depth24Stencil8); break;
+	default: return VK_FORMAT_UNDEFINED;
 	}
+
+	for (size_t i = 0; i < count; i++)
+	{
+		VkFormatProperties props;
+		vkGetPhysicalDeviceFormatProperties(physicalDevice, candidates[i], &props);
+		if (props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+			return candidates[i];
+	}
+
+	return VK_FORMAT_UNDEFINED;
 }
 
 static VkFormat ToVkFormat(MGVertexElementFormat format)
@@ -2164,7 +2176,7 @@ mgbyte MGG_GraphicsDevice_ResizeSwapchain(
 		multiSampleCount = 1;
 
 	auto vkColor = ToVkFormat(color);
-	auto vkDepth = ToVkFormat(depth);
+	auto vkDepth = ToVkFormat(device->physicalDevice, depth);
 
 	// Skip recreation if nothing of importance has actually changed.
 	if (device->swapchain != VK_NULL_HANDLE &&
@@ -5357,7 +5369,7 @@ MGG_Texture* MGG_RenderTarget_Create(
 
 	if (depthFormat != MGDepthFormat::None)
 	{
-        texture->depthTexture = CreateDepthTexture(device, ToVkFormat(depthFormat), width, height, multiSampleCount);
+        texture->depthTexture = CreateDepthTexture(device, ToVkFormat(device->physicalDevice, depthFormat), width, height, multiSampleCount);
 		VK_SET_OBJECT_NAME(device->device, texture->depthTexture->image, VK_OBJECT_TYPE_IMAGE, "MGG_Texture.depthTexture.image (for RT id: %llu)", texture->id);
 		texture->depthTexture->target_view = CreateImageView(device, texture->depthTexture, 1);
 		VK_SET_OBJECT_NAME(device->device, texture->depthTexture->target_view, VK_OBJECT_TYPE_IMAGE_VIEW, "MGG_Texture.depthTexture.target_view (for RT id: %llu)", texture->id);
@@ -6096,7 +6108,7 @@ MGG_Texture* MGG_RenderTarget_WrapNativeHandle(
 	if (depthFormat != MGDepthFormat::None)
 	{
 		texture->depthFormat = depthFormat;
-		texture->depthTexture = CreateDepthTexture(device, ToVkFormat(depthFormat), width, height, multiSampleCount);
+		texture->depthTexture = CreateDepthTexture(device, ToVkFormat(device->physicalDevice, depthFormat), width, height, multiSampleCount);
 
 		VK_SET_OBJECT_NAME(device->device,
 			texture->depthTexture->image,
