@@ -511,7 +511,7 @@ static void MGVK_CmdTransitionImageLayout(
 	uint32_t levelCount = 1,
 	uint32_t baseArrayLayer = 0,
 	uint32_t layerCount = 1);
-static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame);
+static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame, bool consumeImageAcquire = false);
 static void MGVK_PrepareFrame(MGG_GraphicsDevice* device);
 static void MGVK_CleanupPendingTransfers(MGG_GraphicsDevice* device);
 static void MGVK_WaitPendingTransfers(MGG_GraphicsDevice* device, MGG_Texture* texture);
@@ -1204,7 +1204,9 @@ static void MGVK_EndRenderPass(MGG_GraphicsDevice* device, VkCommandBuffer cmd_b
     device->inRenderPass = false;
 }
 
-static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame)
+// consumeImageAcquire: the frame's swapchain image will be abandoned rather than presented, so this
+// submit must be the one that waits on its acquire semaphore (the recorded commands may write to it).
+static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame, bool consumeImageAcquire)
 {
 	MGVK_EndRenderPass(device, frame.commandBuffer);
 
@@ -1224,6 +1226,13 @@ static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame)
 	submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 	submitInfo.commandBufferCount = 1;
 	submitInfo.pCommandBuffers = &frame.commandBuffer;
+	VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+	if (consumeImageAcquire && frame.image_index != -1)
+	{
+		submitInfo.waitSemaphoreCount = 1;
+		submitInfo.pWaitSemaphores = &frame.imageAcquiredSemaphore;
+		submitInfo.pWaitDstStageMask = &waitStage;
+	}
 	{
 		std::lock_guard lock(device->queueMutex);
 		vkQueueSubmit(device->queue, 1, &submitInfo, renderFence);
@@ -2206,6 +2215,23 @@ mgbyte MGG_GraphicsDevice_ResizeSwapchain(
 
 	bool isSwapchainBound = device->targets.targets[0] != nullptr &&
 		device->targets.targets[0]->isSwapchain;
+
+	// The frame is always recording here, and it is not always empty: NativeGameWindow.ClientResize calls
+	// this between ticks without presenting first (unlike GraphicsDevice.OnPresentationChanged), and
+	// before the first tick the frame still holds LoadContent's work inside an open render pass, e.g.
+	// when the window manager shrinks a window that does not fit the desktop. The recreation destroys
+	// the swapchain framebuffers and render passes that work references, and MGVK_PrepareFrame restarts
+	// the command buffer: that would drop the work and leave inRenderPass set, so the next
+	// vkCmdEndRenderPass runs outside a render pass (RADV crashes on it). Submit the work instead.
+	if (!device->frames.empty())
+	{
+		auto& frame = device->frames[device->frameIndex];
+		if (frame.is_recording)
+		{
+			MGVK_FlushCommands(device, frame, true);
+			frame.is_recording = false;
+		}
+	}
 
 	MGVK_RecreateSwapChain(device, nativeWindowHandle, width, height, vkColor, vkDepth, multiSampleCount, syncInterval);
 
