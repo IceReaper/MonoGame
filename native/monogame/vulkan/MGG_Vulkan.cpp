@@ -269,6 +269,9 @@ struct MGG_GraphicsDevice
 
 	uint32_t swapchainWidth = 0;
 	uint32_t swapchainHeight = 0;
+
+	// The size the swapchain was actually created with: swapchainWidth/Height clamped to the surface's extent range.
+	VkExtent2D swapchainExtent = { 0, 0 };
 	VkFormat colorFormat = VK_FORMAT_UNDEFINED;
 	VkFormat depthFormat = VK_FORMAT_UNDEFINED;
 	int32_t multiSampleCount = 0;
@@ -1954,6 +1957,7 @@ void MGVK_RecreateSwapChain(
 
 	res = vkCreateSwapchainKHR(device->device, &create_info, nullptr, &device->swapchain);
 	VK_CHECK_RESULT(res);
+	device->swapchainExtent = extent;
 	VK_SET_OBJECT_NAME(device->device, device->swapchain, VK_OBJECT_TYPE_SWAPCHAIN_KHR, "MGG_GraphicsDevice.swapchain");
 
 	uint32_t swapchainCount = 0;
@@ -2114,6 +2118,25 @@ void MGVK_RecreateSwapChain(
 		VK_CHECK_RESULT(res);
 		VK_SET_OBJECT_NAME(device->device, frame.imageAcquiredSemaphore, VK_OBJECT_TYPE_SEMAPHORE, "MGVK_Frame.imageAcquiredSemaphore");
 	}
+}
+
+// Whether recreating the swapchain now would give it a different size: it was clamped to a surface extent that no
+// longer applies. X11 window managers apply a size request asynchronously, so a swapchain created right after
+// SDL_SetWindowSize is clamped to the window's old size. Nothing else reports the window reaching the requested size
+// later: SDL already announced that size when it was requested and drops the window manager's matching resize event.
+static bool MGVK_SwapchainLagsWindow(MGG_GraphicsDevice* device)
+{
+	if (device->swapchain == VK_NULL_HANDLE ||
+		(device->swapchainExtent.width == device->swapchainWidth && device->swapchainExtent.height == device->swapchainHeight))
+		return false;
+
+	VkSurfaceCapabilitiesKHR caps;
+	if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device->physicalDevice, device->surface, &caps) != VK_SUCCESS ||
+		caps.maxImageExtent.width == 0 || caps.maxImageExtent.height == 0)
+		return false;
+
+	return std::clamp(device->swapchainWidth, caps.minImageExtent.width, caps.maxImageExtent.width) != device->swapchainExtent.width ||
+		std::clamp(device->swapchainHeight, caps.minImageExtent.height, caps.maxImageExtent.height) != device->swapchainExtent.height;
 }
 
 void MGVK_RecreateSwapChain(MGG_GraphicsDevice* device)
@@ -2678,9 +2701,16 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, 
 	}
 	else if (res == VK_SUBOPTIMAL_KHR)
 	{
-		// Intentionally ignored. The swapchain is still presentable.
-		// This fires when the swapchain size differs from the window size.
-		// macOS or Wayland compositors perform scaling, so this is not an error.
+		// The swapchain size differs from the window size. The swapchain is still presentable, and where it has the
+		// requested size that is intended: macOS or Wayland compositors perform scaling, so this is not an error.
+		// A swapchain that had to be clamped away from the requested size is rebuilt once the window allows it.
+		if (MGVK_SwapchainLagsWindow(device))
+		{
+			MGVK_RecreateSwapChain(device);
+
+			if (device->swapchain == VK_NULL_HANDLE)
+				printf("Couldn't recreate swapchain!\n");
+		}
 	}
 	else
 	{
