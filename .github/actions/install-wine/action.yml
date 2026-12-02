@@ -1,0 +1,100 @@
+name: 'Install Wine'
+description: 'Installs wine on the githib action bot.'
+author: 'infinitespace-studios'
+runs:
+  using: "composite"
+  steps:
+    - name: Install Wine Dependencies for MacOS
+      if: runner.os == 'macOS'
+      run: |
+        brew upgrade
+        brew install libpng libjpeg libtiff
+        brew install --cask xquartz
+        WINE_VERSION="11.0_1"
+        WINE_DIR="$GITHUB_WORKSPACE/.tools/wine-stable"
+        mkdir -p "$WINE_DIR"
+        curl --fail --location --output "$RUNNER_TEMP/wine-stable.tar.gz" "https://github.com/Gcenx/macOS_Wine_builds/releases/download/${WINE_VERSION}/wine-stable-${WINE_VERSION}-macos-x64.tar.xz"
+        tar -xf "$RUNNER_TEMP/wine-stable.tar.gz" -C "$WINE_DIR"
+        xattr -dr com.apple.quarantine "$WINE_DIR/Wine Stable.app"
+        echo "$WINE_DIR/Wine Stable.app/Contents/Resources/wine/bin" >> "$GITHUB_PATH"
+      shell: bash
+    - name: Get Ubuntu version
+      if: runner.os == 'Linux' 
+      id: osinfo
+      run: |
+        source /etc/os-release
+        echo "VERSION_ID=$VERSION_ID"
+        echo "version_id=$VERSION_ID" >> "$GITHUB_OUTPUT"
+      shell: bash
+    - name: Select Wine Source
+      id: osversion
+      if: runner.os == 'Linux'
+      run: |
+        source /etc/os-release
+        if [ "$VERSION_ID" = "24.04" ]; then
+          echo "winesource=noble" >> "$GITHUB_OUTPUT"
+        else
+          echo "winesource=jammy" >> "$GITHUB_OUTPUT"
+        fi
+        echo "${{ runner.arch  }}"
+      shell: bash
+    - name: Install Wine Dependencies for Ubuntu
+      if: runner.os == 'Linux' && runner.arch != 'ARM64'
+      run: |
+        sudo apt clean
+        sudo rm -rf /var/lib/apt/lists/*
+        sudo apt update
+        sudo apt install p7zip-full curl
+        sudo dpkg --add-architecture i386
+        sudo mkdir -pm755 /etc/apt/keyrings
+        sudo wget -O /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key
+        sudo wget -NP /etc/apt/sources.list.d/ https://dl.winehq.org/wine-builds/ubuntu/dists/${{ steps.osversion.outputs.winesource }}/winehq-${{ steps.osversion.outputs.winesource }}.sources
+        sudo apt update
+        sudo apt-cache policy winehq-stable
+        sudo apt install --install-recommends winehq-stable      
+      shell: bash
+    - name: Install Box64 and x64 Wine for Ubuntu ARM64
+      if: runner.os == 'Linux' && runner.arch == 'ARM64'
+      run: |
+        sudo apt clean
+        sudo rm -rf /var/lib/apt/lists/*
+        sudo apt update
+        sudo apt install -y --no-install-recommends build-essential cmake curl git p7zip-full xvfb libsdl2-2.0-0
+
+        git clone --depth 1 --branch v0.4.2 https://github.com/ptitSeb/box64.git "$RUNNER_TEMP/box64"
+        cmake -S "$RUNNER_TEMP/box64" -B "$RUNNER_TEMP/box64/build" -D ARM_DYNAREC=ON -D CMAKE_BUILD_TYPE=RelWithDebInfo
+        cmake --build "$RUNNER_TEMP/box64/build" --parallel 2
+        sudo cmake --install "$RUNNER_TEMP/box64/build"
+
+        curl -L https://github.com/Kron4ek/Wine-Builds/releases/download/11.13/wine-11.13-amd64-wow64.tar.xz -o "$RUNNER_TEMP/wine-11.13-amd64-wow64.tar.xz"
+        tar -xf "$RUNNER_TEMP/wine-11.13-amd64-wow64.tar.xz" -C "$RUNNER_TEMP"
+
+        mkdir -p "$HOME/winebox/bin"
+        printf '%s\n' '#!/bin/sh' "exec box64 \"$RUNNER_TEMP/wine-11.13-amd64-wow64/bin/wine\" \"\$@\"" > "$HOME/winebox/bin/wine"
+        printf '%s\n' '#!/bin/sh' "exec box64 \"$RUNNER_TEMP/wine-11.13-amd64-wow64/bin/winepath\" \"\$@\"" > "$HOME/winebox/bin/winepath"
+        chmod +x "$HOME/winebox/bin/wine" "$HOME/winebox/bin/winepath"
+
+        echo "$HOME/winebox/bin" >> "$GITHUB_PATH"
+      shell: bash
+    - name: Install Dotnet in Wine
+      if: runner.os != 'Windows'
+      run: |
+        wget -qO- https://monogame.net/downloads/net9_mgfxc_wine_setup.sh | bash
+        echo "$HOME/.winemonogame" >> "$GITHUB_PATH"
+      shell: bash
+    - name: Setup Environment
+      if: runner.os != 'Windows'
+      run: |
+        echo "WINEPREFIX=$HOME/.winemonogame" >> $GITHUB_ENV
+        echo "WINEARCH=win64" >> $GITHUB_ENV
+        echo "WINEDEBUG=-all" >> $GITHUB_ENV
+        echo "MVK_CONFIG_LOG_LEVEL=0" >> $GITHUB_ENV
+        echo "WINEDLLOVERRIDES=d3dcompiler_47=d,explorer.exe=e,services.exe=f" >> $GITHUB_ENV
+        echo "WINEEXE=$(which wine64)" >> "$GITHUB_ENV"
+        echo "MGFXC_WINE_PATH=$HOME/.winemonogame" >> "$GITHUB_ENV"
+      shell: bash
+    - name: Wine Version
+      if: runner.os != 'Windows'
+      run: |
+        ${{ env.WINEEXE }} --version
+      shell: bash
